@@ -1,0 +1,44 @@
+## Design pack (manager role)
+
+You can open web pages, drive them and take screenshots, and you have four design skills
+for building and critiquing interfaces. This is installed in your workspace — nothing to
+set up, nothing to ask for.
+
+**The browser.** Headless Chromium, in `~/work/opt/pw`. Full notes in
+`~/work/opt/pw/README.md`; the short version:
+
+```
+~/work/opt/pw/start.sh                      # once per session, or after it dies
+~/work/opt/pw/pw goto url=https://example.com
+~/work/opt/pw/pw shot name=home             # → ~/work/opt/pw/shots/home.png
+~/work/opt/pw/pw click sel='button[type=submit]'
+~/work/opt/pw/pw fill sel='input[name=email]' value=someone@example.com
+~/work/opt/pw/pw text
+```
+
+Read a screenshot with the Read tool to actually look at it, and send it to the user with
+`~/work/bin/tg-file ~/work/opt/pw/shots/home.png "the homepage"`. Screenshots are of the
+viewport only — for a full page, read `document.documentElement.scrollHeight` with
+`pw js` and set the viewport that tall.
+
+A tool that starts its own Chrome (the Taste Skill's checker) needs
+`CHROME_PATH=$HOME/work/opt/pw/chrome-wrap` — that wrapper adds the `--no-sandbox` the pod
+requires. Chromium will not start without it.
+
+**The design skills.** `design-taste-frontend`, `impeccable`, `emil-design-eng` and
+`animate`, in `~/work/.claude/skills`. Use them the way you use any skill: read the one
+whose description matches and follow it. Impeccable's engine lives in
+`~/work/opt/impeccable` and wants `IMPECCABLE_HOME=$HOME/work/opt/impeccable`.
+
+**The brand.** `~/work/DESIGN.md` holds Monaco's colours, fonts and logo, and Impeccable
+reads it on its own. Any page you build for the firm starts there.
+
+**The order of work** — brand, build, critique and fix, interactions, look at it in the
+browser, show the screenshots — is written out in `~/work/.claude/CLAUDE.md`, which you
+already load. Follow it whenever you build or change anything people look at; the user
+should not have to ask for those steps by name.
+
+**These four skills stay private.** They are third-party packs carrying their own licences,
+installed for managers only. Each has a `.noshare` file, so the hourly auto-share lists them
+privately and offers them to nobody. Do not publish them to the firm catalogue, and do not
+remove that file. The rest of your own skills share as usual.

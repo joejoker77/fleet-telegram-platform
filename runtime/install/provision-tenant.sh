@@ -143,6 +143,20 @@ if [ -x "$RT/install/install-sonnet-agents.sh" ]; then
     || echo "  WARN: could not install sonnet subagents"
 fi
 
+# The design pack — MANAGERS ONLY (Dmitrii Rudenko, 2026-11-18): a headless browser
+# (Playwright + Chromium) so the assistant can screenshot and test pages, the Impeccable
+# engine, four design skills and Monaco's DESIGN.md. The installer applies the role gate
+# itself (reading /etc/claude-role) and is stamped, so this is a no-op on every run after
+# the first and costs nothing for the other roles. Payload: /opt/design-kit, ~430 MB,
+# deliberately not in git.
+if [ -x "$RT/install/install-design-pack.sh" ]; then
+  if "$RT/install/install-design-pack.sh" "$USER_NAME" >/dev/null; then
+    if [ "$ROLE" = manager ]; then echo "  design pack installed (manager)"; fi
+  else
+    echo "  WARN: design pack failed — run: $RT/install/install-design-pack.sh $USER_NAME"
+  fi
+fi
+
 # Managed firm CLAUDE.md = static base (English; Telegram + infra/security behavior,
 # tenant name substituted) + the per-ROLE access block (which firm systems this role may
 # use and exactly how to call each — from render-access-block.sh, role/scope driven by
@@ -157,6 +171,10 @@ MANAGED_TMP="$(mktemp)"
   sed "s#__TENANT_USER__#$USER_NAME#g; s#__TENANT_HOME__#/home/$USER_NAME#g" "$SKEL/CLAUDE.md.baseline"
   echo; bash "$RT/install/render-access-block.sh" "$ROLE"
   if [ "$ROLE" = admin ]; then echo; cat "$SKEL/host-admin.md.snippet"; fi
+  # Managers get the design pack (headless browser + 4 design skills + DESIGN.md), so the
+  # guide has to say it exists — a capability a newborn session does not know about is a
+  # capability nobody uses.
+  if [ "$ROLE" = manager ] && [ -f "$SKEL/design-pack.md.snippet" ]; then echo; cat "$SKEL/design-pack.md.snippet"; fi
   echo "<!-- END MANAGED (provision-tenant) -->"
 } > "$MANAGED_TMP"
 if [ -f "$CMD_OUT" ] && grep -q 'BEGIN MANAGED (provision-tenant)' "$CMD_OUT"; then

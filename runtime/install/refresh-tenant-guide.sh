@@ -33,6 +33,9 @@ refresh_one() {
     sed "s#__TENANT_USER__#$t#g; s#__TENANT_HOME__#/home/$t#g" "$SKEL/CLAUDE.md.baseline"
     echo; bash "$HERE/render-access-block.sh" "$role"
     if [ "$role" = admin ]; then echo; cat "$SKEL/host-admin.md.snippet"; fi
+    # Managers get the design pack; the guide has to keep saying so, or the next refresh
+    # quietly deletes the only description of tools they actually have.
+    if [ "$role" = manager ] && [ -f "$SKEL/design-pack.md.snippet" ]; then echo; cat "$SKEL/design-pack.md.snippet"; fi
     echo "<!-- END MANAGED (provision-tenant) -->"
   } > "$tmp"
 

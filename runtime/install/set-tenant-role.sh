@@ -87,14 +87,14 @@ PY
 }
 
 # ── 1. the role file ─────────────────────────────────────────────────────────
-c_hd "1/4  role file"
+c_hd "1/5  role file"
 if [ "$DRY" = 1 ]; then echo "  would write $NEW_ROLE to /etc/claude-role/$USER_NAME"
 else printf '%s\n' "$NEW_ROLE" > "/etc/claude-role/$USER_NAME"; c_ok "  /etc/claude-role/$USER_NAME = $NEW_ROLE"; fi
 
 # ── 2. the managed block of their CLAUDE.md ─────────────────────────────────
 # Same construction as provision-tenant.sh, and only the marked block is replaced, so
 # anything the tenant wrote outside the markers survives.
-c_hd "2/4  tenant guide (the access block they actually follow)"
+c_hd "2/5  tenant guide (the access block they actually follow)"
 CMD_OUT="/home/$USER_NAME/.claude/CLAUDE.md"
 if [ ! -f "$CMD_OUT" ]; then
   c_no "  $CMD_OUT missing — run provision-tenant.sh for this tenant instead"
@@ -107,6 +107,7 @@ else
     sed "s#__TENANT_USER__#$USER_NAME#g; s#__TENANT_HOME__#/home/$USER_NAME#g" "$SKEL/CLAUDE.md.baseline"
     echo; bash "$HERE/render-access-block.sh" "$NEW_ROLE"
     if [ "$NEW_ROLE" = admin ]; then echo; cat "$SKEL/host-admin.md.snippet"; fi
+    if [ "$NEW_ROLE" = manager ] && [ -f "$SKEL/design-pack.md.snippet" ]; then echo; cat "$SKEL/design-pack.md.snippet"; fi
     echo "<!-- END MANAGED (provision-tenant) -->"
   } > "$MANAGED_TMP"
   if [ "$DRY" = 1 ]; then
@@ -127,7 +128,7 @@ PY
 fi
 
 # ── 3. vault grants — SET, not merged ───────────────────────────────────────
-c_hd "3/4  vault grants (set to exactly what the matrix allows)"
+c_hd "3/5  vault grants (set to exactly what the matrix allows)"
 svc_of(){ case "$1" in
   ms-supabase|ms-supabase-auth)             echo "supabase rw";;
   ms-supabase-stage|ms-supabase-stage-auth) echo "supabase rw";;
@@ -212,7 +213,7 @@ print(' '.join(str(s.get('name','')) for s in r if str(s.get('name','')).startsw
 fi
 
 # ── 4. the two database gateways, whose entitlement is a token file ─────────
-c_hd "4/4  database gateways"
+c_hd "4/5  database gateways"
 gw_sync(){ # $1 service  $2 installer  $3 container  $4 token file  $5 state dir
   local svc="$1" inst="$2" cont="$3" tok="$4" state="$5"
   if [ ! -f "$inst" ]; then echo "  $svc: installer missing — skipped"; return; fi
@@ -237,6 +238,27 @@ gw_sync(){ # $1 service  $2 installer  $3 container  $4 token file  $5 state dir
 }
 gw_sync supabase        "$REPO/control-plane/install/m9.1-dbread-gateway.sh"          cp-dbread  dbread.token  /etc/claudeapp/dbread
 gw_sync grapple_replica "$REPO/control-plane/install/m9.2-grapple-replica-gateway.sh" cp-grapple grapple.token /etc/claudeapp/grapple-replica
+
+# ── 5. the design pack (managers only) ──────────────────────────────────────
+# A promotion to manager hands over the headless browser, the four design skills and
+# DESIGN.md in the same run, so the guide written in step 2 is not describing tools the
+# tenant does not have. A move OFF manager leaves the ~1.2 GB where it is and says so:
+# ~/work is the tenant's own space, and this script deletes a tenant's files no more
+# readily than it deletes their personal keys.
+c_hd "5/5  design pack (managers only)"
+DP="$HERE/install-design-pack.sh"
+if [ ! -x "$DP" ]; then
+  echo "  install-design-pack.sh not present — skipped"
+elif [ "$NEW_ROLE" = manager ]; then
+  if [ "$DRY" = 1 ]; then "$DP" "$USER_NAME" --dry-run; else "$DP" "$USER_NAME"; fi
+elif [ "$OLD_ROLE" = manager ] && [ -d "/home/$USER_NAME/work/opt/pw" ]; then
+  c_no "  $USER_NAME keeps the design pack ($(du -sh "/home/$USER_NAME/work/opt" 2>/dev/null | cut -f1) in ~/work/opt)"
+  echo  "  Their files, not a firm binding — decide deliberately. To take it back:"
+  echo  "    rm -rf /home/$USER_NAME/work/opt/{pw,apt,fonts,impeccable} /home/$USER_NAME/work/opt/.design-pack"
+  echo  "    rm -rf /home/$USER_NAME/work/.claude/skills/{design-taste-frontend,impeccable,emil-design-eng,animate}"
+else
+  echo "  not a manager, nothing installed"
+fi
 
 c_hd "done"
 echo "  $USER_NAME is now role '$NEW_ROLE'."
