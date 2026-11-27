@@ -28,7 +28,11 @@
 set -euo pipefail
 
 BASE="https://backend.composio.dev"
-CB_BASE="${COMPOSIO_CALLBACK_BASE:-https://miniapp.ai-assistant.gg/api}"
+# No default: the callback base is the deployment's OWN public origin, written by
+# m6.3-composio-web.sh and passed into each pod by claude-pod-run. There used to be
+# a hardcoded fallback here; it pointed at a host this deployment does not own, so a
+# missing variable silently sent users' sign-in returns to a stranger. Fail instead.
+CB_BASE="${COMPOSIO_CALLBACK_BASE:-}"
 TOOLKIT="" UID_ARG="" ALIAS=""
 
 while [ $# -gt 0 ]; do
@@ -41,6 +45,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
+case "$CB_BASE" in ("") echo "ERROR: COMPOSIO_CALLBACK_BASE is not set and --callback-base was not given — refusing to build a sign-in link with no callback origin" >&2; exit 2;; esac
 case "$TOOLKIT" in (*[!a-zA-Z0-9_-]*|"") echo "ERROR: --toolkit must be a slug (e.g. gmail)" >&2; exit 2;; esac
 case "$UID_ARG" in (*[!0-9]*|"") echo "ERROR: --user-id must be the numeric telegram chat_id" >&2; exit 2;; esac
 # Cross-tenant isolation: the id must be this workspace's own (see composio-own-id.sh).

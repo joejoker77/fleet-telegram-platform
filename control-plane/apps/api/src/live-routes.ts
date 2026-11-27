@@ -35,9 +35,9 @@ export function registerLiveRoutes(app: FastifyInstance, deps: LiveDeps): void {
     const subscriber = new Redis(deps.redisUrl, { maxRetriesPerRequest: 1 });
     const channel = `live:${sub}`;
 
-    // Heartbeat: while a tenant is idle no audit frames flow, and Cloudflare
-    // (in front of miniapp.ai-assistant.gg) drops a WebSocket after ~100s of
-    // silence. The client then auto-reconnects, logging a fresh "live.hello" —
+    // Heartbeat: while a tenant is idle no audit frames flow, and a CDN in front
+    // of the control plane drops a WebSocket after ~100s of silence.
+    // The client then auto-reconnects, logging a fresh "live.hello" —
     // visually noisy churn. A periodic ping keeps the connection alive through
     // CF without surfacing in the event feed (control frames aren't onmessage).
     const HEARTBEAT_MS = 30_000;

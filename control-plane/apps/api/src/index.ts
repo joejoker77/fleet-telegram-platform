@@ -14,7 +14,6 @@ import { registerFsRoutes } from "./fs-routes.js";
 import { registerLiveRoutes } from "./live-routes.js";
 import { registerApprovalRoutes } from "./approval-routes.js";
 import { registerMcpRoutes } from "./mcp-routes.js";
-import { registerIdeRoutes } from "./ide-routes.js";
 import { registerSessionRoutes } from "./session-routes.js";
 import { registerIntegrationRoutes } from "./integration-routes.js";
 import { registerDeployRoutes } from "./deploy-routes.js";
@@ -153,14 +152,10 @@ registerMcpRoutes(app, {
   approvals: approvalsDeps,
 });
 
-// M5.6 web-IDE: ticket → cookie auth for the nginx auth_request vhost
-// (ide.ai-assistant.gg). cp-api only authenticates; it never sees the socket.
-registerIdeRoutes(app, {
-  redis,
-  jwtSecret: config.jwtSecret,
-  auditSocket: config.auditSocket,
-  ideUrl: config.ideUrl,
-});
+// M5.6 web-IDE removed from this build (2026-11-27). The pod entrypoint already
+// shipped without code-server — Telegram only, no public web surface — and the
+// cp-api half (ticket → cookie auth for an nginx forward-auth vhost) is now gone
+// too, together with the external origin it was pointed at.
 
 // M5.7 named sessions/projects: list / create / switch. cp-api writes the
 // switch request into the tenant home; the pod supervisor is the executor.

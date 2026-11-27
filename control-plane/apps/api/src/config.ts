@@ -37,6 +37,9 @@ export interface Config {
   // Public Mini App URL. When set, approval notifications use a web_app button
   // (opens the app directly, no BotFather Main-App / client-cache dependency —
   // the t.me?startapp= deep link proved unreliable on real clients, 2026-06-11).
+  // Empty by default: the firm build ships no Mini App, so notifications fall back
+  // to the botUsername deep link and then to text-only. Set MINIAPP_URL only in a
+  // deployment that actually hosts one, and only on a host it owns.
   miniappUrl: string;
   jwtSecret: Uint8Array;
   jwtTtlSeconds: number;
@@ -49,9 +52,6 @@ export interface Config {
   // cp-secretd unix socket (M5.5b secret intake). The helper may be absent —
   // secret-less connects are unaffected; secretSpec ones fail with a clear error.
   secretdSocket: string;
-  // Public web-IDE origin (M5.6) — where the nginx forward-auth vhost lives;
-  // /ide/ticket builds its login URL against this.
-  ideUrl: string;
   // M8.1 marketplace store repo (owner/name). Publish dispatches to the pod
   // (which holds the PAT); import reads this repo's public contents.
   registryRepo: string;
@@ -75,14 +75,13 @@ export function loadConfig(): Config {
     auditSocket: process.env.AUDIT_SOCKET ?? "/run/audit/collector.sock",
     botToken: fileOrEnv("TELEGRAM_BOT_TOKEN"),
     botUsername: (process.env.TELEGRAM_BOT_USERNAME ?? "").replace(/^@/, ""),
-    miniappUrl: (process.env.MINIAPP_URL ?? "https://miniapp.ai-assistant.gg").replace(/\/$/, ""),
+    miniappUrl: (process.env.MINIAPP_URL ?? "").replace(/\/$/, ""),
     jwtSecret: new TextEncoder().encode(fileOrEnv("JWT_SECRET")),
     jwtTtlSeconds: Number(process.env.JWT_TTL_SECONDS ?? 3600),
     initDataMaxAgeSeconds: Number(process.env.INITDATA_MAX_AGE_SECONDS ?? 86400),
     tenantHomeRoot: process.env.TENANT_HOME_ROOT ?? "/home",
     judgeUrl: process.env.JUDGE_URL ?? "http://127.0.0.1:8090",
     secretdSocket: process.env.SECRETD_SOCKET ?? "/run/cp-secretd/secretd.sock",
-    ideUrl: (process.env.IDE_URL ?? "https://ide.ai-assistant.gg").replace(/\/$/, ""),
     registryRepo: process.env.REGISTRY_REPO ?? "monacodigital/ClaudeCodeTeam",
     githubWebhookSecret: fileOrEnvOptional("GITHUB_WEBHOOK_SECRET"),
     githubReadToken: fileOrEnvOptional("GITHUB_READ_TOKEN"),
