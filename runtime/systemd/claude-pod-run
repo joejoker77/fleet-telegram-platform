@@ -355,8 +355,8 @@ exec /usr/bin/podman run --rm --name "claude-$U" \
   --user "${UID_N}:${GID_N}" \
   --network "$NETWORK" \
   --cap-drop=ALL \
-  --read-only --tmpfs /tmp --tmpfs /run \
-  --memory=4g --memory-reservation=3g --cpus=2 --pids-limit=2048 \
+  --read-only --tmpfs /tmp:rw,nosuid,nodev,tmpcopyup,size=2g,mode=1777 --tmpfs /run:rw,nosuid,nodev,tmpcopyup,size=64m,mode=755 \
+  --memory=4g --memory-reservation=3g --memory-swap=5g --cpus=2 --pids-limit=2048 \
   -e HOME="$HOME_DIR" -e XDG_RUNTIME_DIR=/tmp -e HOST_ADMIN_USER="$U" "${PROXY_ARGS[@]}" "${CLAUDE_AUTH_ARGS[@]}" "${COMPOSIO_ARGS[@]}" "${MODEL_ARGS[@]}" "${COMPACT_ARGS[@]}" "${POLICY_ARGS[@]}" "${TENANT_ARGS[@]}" "${SECRETD_ARGS[@]}" \
   -v "$HOME_DIR/.claude:$HOME_DIR/.claude" \
   -v "$HOME_DIR/work:$HOME_DIR/work" \
