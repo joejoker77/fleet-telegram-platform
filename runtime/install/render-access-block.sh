@@ -63,6 +63,7 @@ whatis() { case "$1" in
   msgraph)    echo "the firm's Microsoft 365 — mailboxes, calendars, files, users";;
   xero)       echo "billing & invoicing";;
   dialpad)    echo "the firm's phone system — calls, SMS, contacts";;
+  higgsfield) echo "AI video generation for marketing content — and the helpers that feed it";;
   *)          echo "-";;
 esac; }
 
@@ -78,6 +79,7 @@ howreach() { # $1=service $2=key_type $3=scope
     # will invent a reason — one did, and told its user our firewall was blocking the address.
     xero)     echo '`xero-call` helper';;
     grapple_replica) echo "SQL via the Grapple replica gateway";;
+    higgsfield) echo '`hf-upload` / `hf-mcp` helpers';;
     supabase) if [ "${3:-}" = read ]; then echo "SQL via the read-only DB gateway"
               else echo "direct REST, key auto-injected"; fi;;
     *) if [ "$2" = per_user ]; then echo "direct REST, your own key (auto-injected)"; else echo "direct REST, key auto-injected"; fi;;
@@ -270,6 +272,33 @@ MD
 - The key belongs to the **whole company**, so anything you do is attributed to the firm's
   integration and not to your user. Placing calls and sending SMS are real actions against real
   numbers: confirm with your user before doing either.
+MD
+    ;;
+    higgsfield) cat <<'MD'
+#### Higgsfield — AI video generation for the firm's marketing content
+Three helpers in `~/work/bin` do this work. They exist because shellfirm blocks local-file
+uploads outright, and each one is a narrow, logged exception to that — not a general upload
+tool. All three refuse anything outside `~/work/content/`.
+- `hf-mcp list` · `hf-mcp schema <tool>` · `hf-mcp call <tool> '<json>'` — Higgsfield's own
+  tools (generation, edits, Virality Predictor). Auth is injected on `mcp.higgsfield.ai`.
+- `hf-upload <file>` — send one of OUR generated media files to Higgsfield so its tools can
+  use it; prints the media id. Only `.mp4 .mov .png .jpg .jpeg .webp .mp3 .wav`, max 200 MB,
+  only from `~/work/content/`, and only to the presigned URL Higgsfield itself returns.
+- `el-stems <file> <outdir>` — split audio or video into voice and music stems (ElevenLabs).
+  `el-stems --clone <name> <sample>` clones a narrator voice. Video needs ffmpeg; it is at
+  `~/work/opt/ffmpeg-7.0.2-amd64-static/ffmpeg` on the machines that have it, and the helper
+  says so plainly when it is missing — audio files still work.
+- **One account, shared.** This is a single Higgsfield sign-in used by all admins and
+  managers, not a key of your own. Everything you generate lands in that account's history
+  and counts against its quota, so it is not the place to try things out at volume.
+- **`~/work/content/` is a convention, not a guarantee.** The extension list keeps documents
+  out, but a scan of a client letter is a `.png` and would go through. Put only marketing
+  material the firm generated there. Client names, matter facts and personal data never go
+  to Higgsfield or ElevenLabs, the same as any other outside service.
+- **Cloning a real person's voice needs their say-so.** `--clone` is for a narrator voice a
+  video model produced for our own content. Nothing in the tool can tell the difference, so
+  the judgement is yours: ask first, and never clone a client, a colleague or an opponent
+  from a recording.
 MD
     ;;
     elevenlabs) cat <<'MD'

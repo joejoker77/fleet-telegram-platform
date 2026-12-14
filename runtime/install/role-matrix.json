@@ -18,7 +18,8 @@
     "roles.<role>: rw = full; read = read-only (must be backed by a real read-scoped key/RLS,",
     "  else the read restriction is not enforced -- see supabase/basic).",
     "xero: READ ONLY for every role (Tom, 2026-08-21). Not backed by a read-scoped Xero connection yet, so it is enforced by xero-call refusing non-GET and by the rendered guide, not by the credential. The Invoice Bot (n8n WojrCjQAy3Un581s) still writes and must keep doing so; it does not go through xero-call.",
-    "grapple_replica: Grapple's read-only replica of their database (the redacted ai_analytics views). Reached like the supabase read tier \u2014 SQL to a host-side gateway on tcp/10258, not REST \u2014 because it is a libpq credential and a tenant process never holds one. Installed by control-plane/install/m9.2-grapple-replica-gateway.sh. Read-only is enforced by the server itself (a replica in recovery) and by the role's grants, not by us."
+    "grapple_replica: Grapple's read-only replica of their database (the redacted ai_analytics views). Reached like the supabase read tier \u2014 SQL to a host-side gateway on tcp/10258, not REST \u2014 because it is a libpq credential and a tenant process never holds one. Installed by control-plane/install/m9.2-grapple-replica-gateway.sh. Read-only is enforced by the server itself (a replica in recovery) and by the role's grants, not by us.",
+    "higgsfield: AI video generation, for marketing content. NOT a firm API key and NOT per-user: it is ONE Higgsfield account, Dmitrii Rudenko's, which he agreed on 2026-12-14 may be used by admins and managers. There is no ms-* secret for it, so rebind-shared-secrets.sh never matches it (svc_of has no case for it) and binding is done by hand with ops/hf-grant/grant-add.py. key_type is ms_shared because that is what the prose must say: one credential, injected, nobody supplies their own. If the firm ever buys its own Higgsfield account, replace the bound secret and add an svc_of case; nothing else here changes."
   ],
   "role_order": [
     "admin",
@@ -41,7 +42,8 @@
     "elevenlabs",
     "msgraph",
     "xero",
-    "dialpad"
+    "dialpad",
+    "higgsfield"
   ],
   "services": {
     "supabase": {
@@ -214,6 +216,18 @@
         "manager": "rw",
         "finance": "rw",
         "basic": "rw"
+      }
+    },
+    "higgsfield": {
+      "label": "Higgsfield",
+      "key_type": "ms_shared",
+      "hosts": [
+        "mcp.higgsfield.ai",
+        "upload.higgsfield.ai"
+      ],
+      "roles": {
+        "admin": "rw",
+        "manager": "rw"
       }
     }
   }
