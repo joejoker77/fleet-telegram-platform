@@ -866,6 +866,8 @@ if [ "${DISABLE_TELEGRAM_CHANNEL:-0}" != "1" ]; then
     sleep 5
   fi
   waited=0
+  expired_held=0
+  expired_waited=0
   until channel_alive; do
     # If claude itself died while we waited, restart now.
     tmux has-session -t "$SESSION" 2>/dev/null || { echo "[supervise] claude session gone during startup → exit for restart"; exit 1; }
@@ -881,6 +883,33 @@ if [ "${DISABLE_TELEGRAM_CHANNEL:-0}" != "1" ]; then
       tmux send-keys -t "${SESSION}:0.0" "/mcp reconnect plugin:telegram:telegram" Enter 2>/dev/null || true
     fi
     if [ "$waited" -ge "$CHAN_START_GRACE" ]; then
+      # creds_fresh, NOT logged_in, for the same reason Phase 2 below gives: an EXPIRED login
+      # leaves the credentials file in place, so the logged_in() gate above waved us straight
+      # through and this exit then fired every ${CHAN_START_GRACE}s against a state only a
+      # human can fix. Phase 2 was taught that on 2026-09-17; Phase 1 was not, and a pod whose
+      # channel never comes up never reaches Phase 2 — so it restarted forever. On 2026-12-14
+      # albi-cahani stood at restart 1618 with charlotte-rees-dickson and hannah-middleton
+      # beside it, all three about eleven days past expiry. Hold the pod up instead: its
+      # terminal is the only place the sign-in can be renewed, and killing it every two and a
+      # half minutes is what kept the renewal from ever finishing.
+      if ! creds_fresh; then
+        if [ "$expired_held" -eq 0 ]; then
+          echo "[supervise] the Claude sign-in has lapsed — holding this pod up so it can be renewed, not restarting"
+          expired_held=1
+        fi
+        [ $((expired_waited % 300)) -eq 0 ] && \
+          echo "[supervise] still waiting for the sign-in to be renewed (${expired_waited}s so far — this is not an error)"
+        expired_waited=$((expired_waited + 5)); sleep 5; continue
+      fi
+      # A live session refreshes its access token continuously, so a hold clears by itself the
+      # moment the sign-in is good again — whether that was a real re-login or only a token
+      # that was briefly stale. Either way claude decided about channels while it could not
+      # authenticate, and it does not revisit that on its own.
+      if [ "$expired_held" -eq 1 ]; then
+        echo "[supervise] sign-in is good again after ${expired_waited}s → relaunching claude so it picks up the channel"
+        launch_claude "$ACTIVE_DIR" boot
+        expired_held=0; expired_waited=0; waited=0; sleep 5; continue
+      fi
       echo "[supervise] telegram channel did not come up within ${CHAN_START_GRACE}s → exit for restart"
       exit 1
     fi
