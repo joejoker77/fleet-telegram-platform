@@ -1,0 +1,125 @@
+#!/usr/bin/python3
+"""hf-token-refresh - mint a fresh Higgsfield access token and rotate it into the vault.
+
+WHY. Higgsfield gives the firm no API key: access is one shared browser sign-in, held by
+Dmitrii Rudenko's CLI (OAuth via Clerk). The access token lives 24 hours. The vault held a
+snapshot, so every rotation 401'd all eleven admins and managers at once (2026-12-14).
+
+WHAT THIS DOES. Runs `higgsfield auth token` as dmitriirudenko, which refreshes the token in
+place using his refresh_token, then PATCHes the value of the existing vault secret. PATCH, not
+re-create: the secret id stays, so every agent grant survives. Vitaliy decided on 2026-12-15
+to drive his chain rather than open a second sign-in - the CLI and this script share one
+credentials file, so neither can strand the other.
+
+NOT A METERED LLM API: the timer that drives this calls Clerk and the vault only.
+
+HOW IT IS TRIGGERED. A timer every 6 hours (the token lives 24), and on request: a pod that
+gets 401 touches ~/work/.hf-refresh, hf-token-refresh.path sees the write and runs this with
+--on-request, which rotates once and lets the caller retry. No pod ever holds the token.
+
+Usage:  hf-token-refresh [--check] [--on-request] [--quiet]
+  --check        report the stored token's age and the live probe, change nothing
+  --on-request   same as a plain run, but does nothing if one succeeded in the last minute
+"""
+import json, os, subprocess, sys, time, fcntl, urllib.request, urllib.error
+
+CREDS = "/home/dmitriirudenko/.config/higgsfield-home/.config/higgsfield/credentials.json"
+CLI   = ["runuser", "-u", "dmitriirudenko", "--", "/home/dmitriirudenko/work/bin/higgsfield", "auth", "token"]
+API   = os.environ.get("ONECLI_API_HOST", "http://127.0.0.1:10254")
+SECRET_NAME = "dmitriirudenko-mcp-higgsfield-mcp"
+PROBE_POD   = "claude-dmitriirudenko"
+LOG   = "/var/log/hf-token-refresh.log"
+LOCK  = "/run/hf-token-refresh.lock"
+
+def log(msg):
+    line = time.strftime("%Y-%m-%dT%H:%M:%S%z ") + msg
+    with open(LOG, "a") as f:
+        f.write(line + "\n")
+    if "--quiet" not in sys.argv:
+        print(line)
+
+def api(path, method="GET", body=None):
+    req = urllib.request.Request(API + path, method=method,
+                                 data=json.dumps(body).encode() if body else None,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        raw = r.read().decode()
+    return json.loads(raw) if raw.strip() else {}
+
+def secret_id():
+    rows = api("/api/secrets")
+    rows = rows if isinstance(rows, list) else rows.get("data", [])
+    for s in rows:
+        if s.get("name") == SECRET_NAME:
+            return s["id"]
+    raise SystemExit("vault has no secret named " + SECRET_NAME)
+
+def probe():
+    """Replay the real client's first request from a pod, so the proxy injects the header."""
+    cmd = ["podman", "exec", PROBE_POD, "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+           "-X", "POST", "https://mcp.higgsfield.ai/mcp",
+           "-H", "Content-Type: application/json",
+           "-H", "Accept: application/json, text/event-stream",
+           "-H", "MCP-Protocol-Version: 2025-06-18",
+           "-d", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                             "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                        "clientInfo": {"name": "hf-token-refresh", "version": "1"}}})]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    return (r.stdout or r.stderr).strip()[-3:]
+
+def stored_age():
+    c = json.load(open(CREDS))
+    return c["access_token"][:10], c["expires_at"]
+
+def recent_success(window=60):
+    """Several pods can touch the sentinel at once; one rotation serves them all."""
+    try:
+        for line in reversed(open(LOG).read().splitlines()):
+            if " rotated: " in line:
+                t = time.mktime(time.strptime(line.split()[0][:19], "%Y-%m-%dT%H:%M:%S"))
+                return (time.time() - t) < window
+    except OSError:
+        pass
+    return False
+
+def main():
+    if "--check" in sys.argv:
+        pre, exp = stored_age()
+        left = (exp - time.time()) / 3600
+        log("check: cli token %s... expires %s (%.1f h left), pod probe HTTP %s"
+            % (pre, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(exp)), left, probe()))
+        return 0
+
+    if "--on-request" in sys.argv and recent_success():
+        log("on request: a refresh succeeded under a minute ago, nothing to do")
+        return 0
+
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("another refresh is running, skipping")
+        return 0
+
+    before, _ = stored_age()
+    r = subprocess.run(CLI, capture_output=True, text=True, timeout=120)
+    token = r.stdout.strip()
+    if r.returncode != 0 or not token.startswith("oat_"):
+        log("FAILED: the CLI would not hand over a token (rc=%s, stderr=%s). The shared sign-in "
+            "itself is gone - Dmitrii has to run `higgsfield auth login` once; nothing here can "
+            "do it for him." % (r.returncode, (r.stderr or "")[:200].replace("\n", " ")))
+        return 1
+
+    _, exp = stored_age()
+    api("/api/secrets/" + secret_id(), "PATCH", {"value": token})
+    code = probe()
+    log("rotated: %s... -> %s... valid to %s, pod probe HTTP %s"
+        % (before, token[:10], time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(exp)), code))
+    if code != "200":
+        log("WARNING: the pod still does not get 200 - the token is fresh, so look at the grant "
+            "or at Higgsfield itself, not at the sign-in.")
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -291,6 +291,13 @@ tool. All three refuse anything outside `~/work/content/`.
 - **One account, shared.** This is a single Higgsfield sign-in used by all admins and
   managers, not a key of your own. Everything you generate lands in that account's history
   and counts against its quota, so it is not the place to try things out at volume.
+- **A 401 fixes itself — wait, don't investigate.** Higgsfield sells us no API key, so that
+  one account is a browser sign-in whose token expires every 24 hours. The host rotates it on
+  a timer and again the moment a pod asks, and `hf-mcp` asks by itself: on 401 it touches
+  `~/work/.hf-refresh`, waits a few seconds and retries, so you see a pause and nothing else.
+  A 401 that survives the retry means the sign-in itself is gone, which one `higgsfield auth
+  login` from Dmitrii Rudenko restores. It is never a key missing from your own vault entry,
+  and there is nothing for you to store with `vault-put`.
 - **`~/work/content/` is a convention, not a guarantee.** The extension list keeps documents
   out, but a scan of a client letter is a `.png` and would go through. Put only marketing
   material the firm generated there. Client names, matter facts and personal data never go

@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Minimal Higgsfield MCP client over HTTP. Auth is injected by the proxy on mcp.higgsfield.ai. The credential is one shared entry bound to your agent, NOT a secret named after you: do not go looking for <your-user>-mcp-higgsfield-mcp and do not conclude from its absence that you have no access.
+
+A 401 heals itself. Higgsfield gives the firm no API key, only a browser sign-in whose token lives 24 hours, so the host rotates it: a timer every six hours, plus on request. On 401 this client touches ~/work/.hf-refresh, the host mints a fresh token into the vault, and the call is retried once - you normally see nothing but a few seconds' pause. If a 401 survives that, the sign-in itself is gone and only Dmitrii Rudenko can restore it with one `higgsfield auth login`; nothing in your pod can, so say that rather than hunting for a missing key.
+Usage: hf-mcp list | hf-mcp call <tool> '<json args>' | hf-mcp schema <tool>"""
+import sys, json, os, time, urllib.request, urllib.error
+URL="https://mcp.higgsfield.ai/mcp"
+HDR={"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"}
+PING={"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"hf-mcp","version":"1"}}}
+def refresh():
+    """Ask the host for a fresh shared token, then wait for the proxy to start injecting it."""
+    try: open(os.path.expanduser("~/work/.hf-refresh"),"w").write(time.strftime("%Y-%m-%dT%H:%M:%S%z\n"))
+    except OSError as e: print("cannot ask for a token refresh: %s" % e, file=sys.stderr); return False
+    for _ in range(12):
+        time.sleep(2)
+        try:
+            urllib.request.urlopen(urllib.request.Request(URL,data=json.dumps(PING).encode(),headers=HDR),timeout=60)
+            return True
+        except urllib.error.HTTPError as e:
+            if e.code != 401: return True
+        except Exception: pass
+    print("Higgsfield still answers 401 after a refresh: the shared sign-in itself has gone, not your access. It needs `higgsfield auth login` from Dmitrii Rudenko once; nothing here can do it.", file=sys.stderr)
+    return False
+def post(body, sid=None, heal=True):
+    h=dict(HDR)
+    if sid: h["Mcp-Session-Id"]=sid
+    try:
+        r=urllib.request.urlopen(urllib.request.Request(URL,data=json.dumps(body).encode(),headers=h),timeout=600)
+    except urllib.error.HTTPError as e:
+        if e.code==401 and heal and refresh(): return post(body, sid, False)
+        raise
+    sid=r.headers.get("Mcp-Session-Id") or sid
+    raw=r.read().decode()
+    out=None
+    for line in raw.splitlines():
+        if line.startswith("data:"): out=json.loads(line[5:])
+    if out is None and raw.strip(): out=json.loads(raw)
+    return out, sid
+def session():
+    _,sid=post({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"1"}}})
+    post({"jsonrpc":"2.0","method":"notifications/initialized"},sid)
+    return sid
+sid=session(); cmd=sys.argv[1]
+if cmd in("list","schema"):
+    tools=[];cur=None
+    while True:
+        p={"cursor":cur} if cur else {}
+        r,_=post({"jsonrpc":"2.0","id":2,"method":"tools/list","params":p},sid)
+        tools+=r["result"]["tools"]; cur=r["result"].get("nextCursor")
+        if not cur: break
+    if cmd=="list":
+        for t in tools: print(t["name"],"\u2014",(t.get("description") or "")[:150].replace("\n"," "))
+    else:
+        for t in tools:
+            if t["name"]==sys.argv[2]: print(json.dumps(t,indent=1))
+else:
+    args=json.loads(sys.argv[3]) if len(sys.argv)>3 else {}
+    r,_=post({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":sys.argv[2],"arguments":args}},sid)
+    res=r.get("result",r)
+    for c in res.get("content",[]) if isinstance(res,dict) else []:
+        print(c.get("text") if c.get("type")=="text" else json.dumps(c))
+    if isinstance(res,dict) and res.get("structuredContent"): print(json.dumps(res["structuredContent"],indent=1)[:4000])
+    if "error" in r: print(json.dumps(r["error"]))

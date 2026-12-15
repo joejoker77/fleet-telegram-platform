@@ -1,0 +1,9 @@
+[Unit]
+Description=Rotate the shared Higgsfield access token into the vault
+Documentation=file:///opt/hf-token/hf-token-refresh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/hf-token/hf-token-refresh --quiet

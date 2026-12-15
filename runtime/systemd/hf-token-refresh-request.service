@@ -1,0 +1,6 @@
+[Unit]
+Description=Rotate the shared Higgsfield token because a pod asked for it
+
+[Service]
+Type=oneshot
+ExecStart=/opt/hf-token/hf-token-refresh --on-request --quiet
