@@ -19,17 +19,39 @@ the two dead pods were on 2.1.280 while the fleet was on 2.1.290.
 
 ## What this does
 
-The whole sign-in happens in the person's own Telegram chat.
+The sign-in starts in the person's Telegram chat and **finishes in their browser**.
 
 1. They get a message with a **Sign in to Claude** button — at three days, two days and one
    day before expiry, once a day after it has lapsed, or whenever they send the word
    `relogin`.
-2. They tap it, approve with their Claude account, and the page gives them a code.
-3. They send the code back as an ordinary message.
-4. They get "Signed in. You are good until 29 October 2026."
+2. They tap it. Our own page opens (`relogin-web`), carrying a sign-in link minted for
+   that tap, and a box.
+3. They open the link, approve with their Claude account, copy the code it gives them, and
+   paste it into the box on our page.
+4. The page hands the code straight to their pod. They get "Signed in", and the same
+   sentence arrives in their chat.
 
 No browser on the server, no administrator, no terminal. The model is not involved at any
 point, which is what makes it work in the one state it is for.
+
+**Why the code comes back through the page and not the chat.** It used to come back as a
+Telegram message, which meant it had to survive the poller, a session alive enough to
+submit a prompt, the mod's hook, a tmux pane of the right width and a ninety-second race.
+Each of those broke on its own at least once; on 21 December 2026 all of them broke at
+once for one lawyer, who tapped the button five times, sent two codes, was told "I heard
+nothing back", and was signed in by an administrator by hand. The person is standing in a
+browser at that moment, so the browser now finishes the job.
+
+**The chat route still works**, and is still the answer for somebody who has closed the
+page: send the code as an ordinary message and the mod spends it. What changed is that it
+is no longer the only road home, and that every way it can fail now says which one it was
+(`relogin code` exit codes: 0 signed in, 3 refused, 4 from an older page, 5 no answer in
+time, 6 nothing waiting — each with its own sentence in the chat).
+
+**One tap replaces the last one.** A sign-in page is bound to the flow that minted it, so
+a code from a page opened before the person's most recent tap cannot complete the sign-in
+that is live now. That is what the `state` on every code is compared against: it is the
+difference between "that code is from an earlier page, here is a fresh one" and silence.
 
 ## Pieces
 
@@ -38,6 +60,7 @@ point, which is what makes it work in the one state it is for.
 | Helper | canonical `/opt/relogin/tenant/relogin`, installed as `~/work/bin/relogin` | Python 3, stdlib only, runs as the tenant inside their pod. Does the whole flow. |
 | Mod | canonical `/opt/relogin/tenant/mod/`, installed as `~/work/.claude/skills/relogin/` | A plugin of function hooks. Catches the pasted code in a session whose model cannot be reached. Also a `SKILL.md` for the assistant. |
 | Host trigger | `/usr/local/sbin/relogin-trigger` (repo `runtime/relogin/relogin-trigger`) | `podman exec`s the helper as the tenant. The timer and any manual test both go through it. |
+| Sign-in page | `/opt/relogin/relogin-web.py`, unit `relogin-web.service`, `127.0.0.1:8099` behind nginx at `https://claude.monacosolicitors.co.uk/relogin/<tenant>.<token>` | GET mints a flow and renders the link plus the box; POST spends the pasted code through `relogin-trigger --code -`. Authorised by the tenant's own token file, nothing else. |
 | Rollout | `/opt/relogin/rollout.py` | Idempotent; names tenants, `--all` behind a flag, `--status` lists who has it. |
 | Expiry timer | `/usr/local/sbin/login-expiry-notify` + `login-expiry-notify.timer` | Daily 07:30 UTC. Now walks the 3/2/1 ladder for enrolled tenants as well as reporting to the admin. |
 | Flow state | `~/.claude/run/relogin.json` in the tenant's home | Survives a pod restart, so a half-finished sign-in is not lost. |

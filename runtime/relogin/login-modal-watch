@@ -51,7 +51,20 @@ TMUX_SESSION = os.environ.get("FLEET_TMUX_SESSION", "claude")
 # The modal's own furniture. Both lines are Claude Code's, and neither appears in
 # ordinary output; requiring either one alone would be enough, but a pane that scrolled
 # half the modal away is not a pane we want to send keys at.
-MODAL_MARKERS = ("Paste code here if prompted", "Browser didn't open?")
+MODAL_MARKERS = ("Paste code here if prompted", "Browser didn't open?",
+                 "Select login method")
+
+# The modal has two stages and only the second one takes a code. On 2026-12-21 a
+# lawyer's bot sat all day on the FIRST — "Select login method", the list you choose
+# "Claude account with subscription" from — and this watch said "0 showing a sign-in
+# window" at every one of its 288 runs, because it only knew the second stage. So the
+# stages are now told apart: a window is detected by any marker, and a code is only
+# ever typed when the box that takes one is actually on the screen. Typing a credential
+# into a menu would pick an entry at random.
+PASTE_MARKER = "Paste code here if prompted"
+
+# How long to leave a tenant alone after sending them a link from here.
+HANDOVER_COOLDOWN_S = int(os.environ.get("LOGIN_MODAL_HANDOVER_COOLDOWN_S", "7200"))
 
 # A message from the person, sitting unread behind the modal. Claude Code renders a
 # queued inbound channel message as "← telegram · <chat>: <text>". Its presence settles
@@ -138,6 +151,30 @@ def days_left(user: str) -> float | None:
 
 def state_path(user: str) -> str:
     return os.path.join(STATE_DIR, f"{user}.json")
+
+
+def handed_over_recently(user: str, now: float, dry: bool) -> bool:
+    """True when this tenant was already sent a link for this window.
+
+    The hand-over sends a Telegram message, and this runs every five minutes. Without a
+    memory it would send the same link twelve times an hour to somebody who has simply
+    not got to their phone yet — the "your phone buzzes all night" failure the helper's
+    own cooldown was written to stop, reintroduced from the outside.
+    """
+    path = os.path.join(STATE_DIR, f"{user}.handover")
+    try:
+        with open(path, encoding="utf8") as fh:
+            if now - float(json.load(fh)["at"]) < HANDOVER_COOLDOWN_S:
+                return True
+    except (OSError, ValueError, KeyError):
+        pass
+    if not dry:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf8") as fh:
+            json.dump({"at": now, "user": user}, fh)
+        os.replace(tmp, path)
+    return False
 
 
 def first_seen(user: str, now: float, present: bool, dry: bool) -> float:
@@ -313,7 +350,8 @@ def main() -> int:
         # given a link at the terminal and sent the code to the chat, where it cannot
         # reach the modal — but it IS sitting in the pane, unread, in full, as long as
         # the pane is its proper width. Type it in for them and the thing they did works.
-        candidate, truncated = queued_code(screen)
+        takes_code = PASTE_MARKER in screen
+        candidate, truncated = queued_code(screen) if takes_code else (None, False)
         if not candidate and truncated and not args.dry_run:
             widen(user)
             time.sleep(1)
@@ -367,6 +405,10 @@ def main() -> int:
             # their code could never land. Their key really is dead, so clearing the
             # window is only half of it: start the route that does take a code from the
             # chat, and they get a working link where they are already looking.
+            if handed_over_recently(user, now, args.dry_run):
+                print(f"{user}: ended a dead sign-in window stuck {waited}s; a link was "
+                      f"already sent recently, so not sending another")
+                continue
             handed = run([RELOGIN_TRIGGER, user, "--reason", "expired"], timeout=120)
             ok = handed.returncode == 0
             handed_over.append((user, waited, ok))

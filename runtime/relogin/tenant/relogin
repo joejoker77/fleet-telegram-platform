@@ -74,6 +74,44 @@ TMUX_SESSION = "relogin"
 # The sign-in URL as `claude auth login` prints it. Anchored on the host so a stray
 # link in the banner cannot be mistaken for it.
 URL_RE = re.compile(r"https://claude\.com/[A-Za-z0-9_\-./]*oauth/authorize\?[^\s]+")
+
+# WHICH SIGN-IN A CODE BELONGS TO. The callback hands the person "<code>#<state>", and
+# the state is the one the authorize URL was minted with. So a code carries, in plain
+# sight, the name of the flow it can complete. Comparing the two is the difference
+# between "that code is from the page you opened twenty minutes ago, here is a fresh
+# one" and the silence people got instead: the code went into a flow whose challenge it
+# did not match, Anthropic refused it in a way the pane does not spell out, and the only
+# thing left to say was "I heard nothing back".
+STATE_RE = re.compile(r"[?&]state=([A-Za-z0-9_\-]+)")
+
+
+def state_of(url: str) -> str:
+    """The `state` an authorize URL carries, or "" when it has none."""
+    found = STATE_RE.search(url or "")
+    return found.group(1) if found else ""
+
+
+def state_of_code(code: str) -> str:
+    """The `state` a pasted code carries, or "" when it is a bare code."""
+    return code.split("#", 1)[1].strip() if "#" in (code or "") else ""
+
+
+def state_pasted(raw: str, code: str) -> str:
+    """The `state` in what the person actually sent, however they sent it.
+
+    Most paste "<code>#<state>". On a phone it is often the whole callback URL out of
+    the address bar, and clean_code() keeps only the code from that — so the state has
+    to be read from the query string before it is thrown away, or a stale page pasted
+    as a URL would sail through the check that exists to catch it.
+    """
+    direct = state_of_code(code)
+    if direct:
+        return direct
+    text = (raw or "").strip()
+    if text.startswith("http"):
+        got = urllib.parse.parse_qs(urllib.parse.urlsplit(text).query).get("state") or []
+        return got[0].strip() if got else ""
+    return ""
 INVALID_RE = re.compile(r"Invalid code", re.I)
 
 # How long each step may take. The link appears in about a second; 45 s is for a pod
@@ -363,9 +401,11 @@ MESSAGE_WARN = (
     "warning to you or anyone else — so it is worth doing now; it takes about twenty "
     "seconds.\n"
     "\n"
-    "1. Tap Sign in below. The page opens straight away.\n"
-    "2. Approve with your Claude account. It gives you a code. Copy it.\n"
-    "3. Send the code back to me here, as an ordinary message.\n"
+    "1. Tap Sign in below. My own page opens, with the Claude link on it.\n"
+    "2. Open that link and approve with your Claude account. It gives you a code. Copy it.\n"
+    "3. Go back to my page and paste the code in the box. That finishes it.\n"
+    "\n"
+    "If you have closed my page by then, send the code to me here instead and I will use it.\n"
     "\n"
     "Tap it whenever suits you — today, tomorrow, next week. The sign-in is made at "
     "the moment you tap, so this button cannot go stale sitting here.\n"
@@ -384,14 +424,42 @@ MESSAGE_ALREADY = (
     "your administrator what I am doing wrong."
 )
 
+# Twenty minutes is all a sign-in page is good for, and people come back to one the
+# next morning. Nothing is wrong with them or with us; they just need a new one.
+MESSAGE_FLOW_GONE = (
+    "That sign-in has timed out — they are only good for about twenty minutes, and "
+    "nothing is wrong with the code you sent. Send me the word relogin and I will make "
+    "you a fresh one; it takes a few seconds."
+)
+
+# A code is stamped with the sign-in it came from, and this one is stamped with an
+# older one — almost always because they tapped the button again while the first page
+# was still open. Tell them which page to use rather than letting them paste it again.
+MESSAGE_STALE_PAGE = (
+    "That code is from an earlier sign-in page, so it cannot finish this one. Open the "
+    "newest page I sent you — the one from your last tap — and use the code it gives "
+    "you. If you are not sure which that is, send me the word relogin and I will start "
+    "a clean one."
+)
+
+# Ninety seconds and no answer. It is rare, it is not the person's fault, and the one
+# thing they must not be told is to paste the same code again: it is spent either way.
+MESSAGE_CODE_TIMEOUT = (
+    "I passed your code on but Claude has not answered yet. Give it a minute and ask me "
+    "anything — if I reply, it worked. If I am still silent, send me the word relogin "
+    "and we will do it once more with a fresh code; the one you sent cannot be reused."
+)
+
 # Same button, but the sign-in has already lapsed, so there is nothing to put off.
 MESSAGE_EXPIRED = (
     "My Claude sign-in has run out, so I cannot answer you until it is renewed. It "
     "takes about twenty seconds and only you can do it.\n"
     "\n"
-    "1. Tap Sign in below. The page opens straight away.\n"
-    "2. Approve with your Claude account. It gives you a code. Copy it.\n"
-    "3. Send the code back to me here, as an ordinary message.\n"
+    "1. Tap Sign in below. My own page opens, with the Claude link on it.\n"
+    "2. Open that link and approve with your Claude account. It gives you a code. Copy it.\n"
+    "3. Go back to my page and paste the code in the box. That finishes it.\n"
+    "\n"
+    "If you have closed my page by then, send the code to me here instead and I will use it.\n"
     "\n"
     "The sign-in is made at the moment you tap, so this button keeps working however "
     "long this message has been sitting here."
@@ -512,6 +580,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "status": "awaiting_code",
             "reason": args.reason,
             "url": url,
+            "state": state_of(url),
             "chat_id": chat,
             "thread_id": thread,
             "message_id": 0,
@@ -535,6 +604,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         "status": "awaiting_code",
         "reason": args.reason,
         "url": url,
+        "state": state_of(url),
         "chat_id": chat,
         "thread_id": thread,
         "message_id": message_id,
@@ -588,12 +658,36 @@ def request_restart(reason: str) -> None:
 
 
 def cmd_code(args: argparse.Namespace) -> int:
+    """Spend a pasted code on the sign-in that is waiting for it.
+
+    EVERY WAY THIS CAN FAIL HAS ITS OWN EXIT CODE, because the callers are machines now
+    — the page the person is standing on, and the mod in the chat — and both have to say
+    something true and specific. Until 2026-12-21 they could not: a code from a page the
+    person had opened before their last tap went into a flow it did not match, nothing
+    recognisable appeared on the pane, and ninety seconds later the only sentence left
+    was "I sent your code on but heard nothing back". That sentence is why a lawyer
+    pasted the same dead code twice and an administrator finished the job by hand.
+
+        0  signed in            3  the code was refused
+        4  the code belongs to an older sign-in page
+        5  the exchange did not answer in time
+        6  there is no sign-in waiting (it timed out, or none was started)
+    """
     state = read_state()
-    if state.get("status") != "awaiting_code":
-        die("no sign-in is waiting for a code (run `relogin start` first)")
-    if not tmux_alive():
+    if state.get("status") != "awaiting_code" or not tmux_alive():
         clear_state()
-        die("the sign-in is no longer running — start a new one")
+        # Say so in the chat as well. A person who has just pasted a code and gets
+        # nothing back assumes it worked, and the bot stays silent for hours.
+        chat = state.get("chat_id")
+        if chat:
+            try:
+                send(bot_token(state_dir()), chat, state.get("thread_id") or "",
+                     MESSAGE_FLOW_GONE)
+            except SystemExit:
+                pass
+        print("relogin: no sign-in is waiting for a code — start a new one",
+              file=sys.stderr)
+        return 6
 
     # A sign-in code is single-use and dies the moment it is spent, but until then it is
     # a credential, and a credential on a command line is readable out of /proc by every
@@ -605,6 +699,17 @@ def cmd_code(args: argparse.Namespace) -> int:
         die("that does not look like a sign-in code")
 
     sd = state_dir()
+    # The code names its own flow. If it names a different one, typing it in can only
+    # end in a refusal we cannot read, so say the one useful thing instead.
+    want, got = state.get("state") or "", state_pasted(raw, code)
+    if want and got and want != got:
+        token = bot_token(sd)
+        chat = state.get("chat_id") or chat_target(sd)[0]
+        send(token, chat, state.get("thread_id") or "", MESSAGE_STALE_PAGE)
+        print("relogin: that code belongs to an older sign-in page — "
+              "the live flow is a different one", file=sys.stderr)
+        return 4
+
     token = bot_token(sd)
     chat = state.get("chat_id") or chat_target(sd)[0]
     thread = state.get("thread_id") or ""
@@ -638,13 +743,13 @@ def cmd_code(args: argparse.Namespace) -> int:
                  "That code was not accepted — the page usually gives a long one with a "
                  "# in the middle, and it is easy to copy only half. Send me the whole "
                  "code again; the link above still works.")
-            print("relogin: the code was refused, waiting for another")
+            print("relogin: the code was refused, waiting for another",
+                  file=sys.stderr)
             return 3
 
-    send(token, chat, thread,
-         "I sent your code on but heard nothing back. Send me the word relogin and we "
-         "will start again.")
-    die("timed out waiting for the sign-in to complete")
+    send(token, chat, thread, MESSAGE_CODE_TIMEOUT)
+    print(f"relogin: the exchange did not answer in {CODE_WAIT_S}s", file=sys.stderr)
+    return 5
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -656,6 +761,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         "reason": state.get("reason"),
         "started_at": state.get("started_at"),
         "tmux_alive": tmux_alive(),
+        "state": state.get("state") or None,
         "refresh_expires_at": (pretty(refresh_expiry()) if refresh_expiry() else None),
         "days_left": (round(left, 2) if left is not None else None),
     }

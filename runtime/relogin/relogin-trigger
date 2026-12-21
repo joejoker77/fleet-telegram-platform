@@ -54,7 +54,8 @@ def pod_running(user: str) -> bool:
     return out.returncode == 0 and out.stdout.strip() == "true"
 
 
-def run_in_pod(user: str, argv: list[str], timeout: int = 180) -> subprocess.CompletedProcess:
+def run_in_pod(user: str, argv: list[str], timeout: int = 180,
+               stdin: str | None = None) -> subprocess.CompletedProcess:
     """Run the tenant's own helper as the tenant, inside their pod.
 
     --user is the tenant's real uid:gid, and HOME is passed explicitly: podman exec does
@@ -64,13 +65,14 @@ def run_in_pod(user: str, argv: list[str], timeout: int = 180) -> subprocess.Com
     entry = pwd.getpwnam(user)
     home = entry.pw_dir
     return subprocess.run(
-        ["podman", "exec", "--user", f"{entry.pw_uid}:{entry.pw_gid}",
+        ["podman", "exec", *(["-i"] if stdin is not None else []),
+         "--user", f"{entry.pw_uid}:{entry.pw_gid}",
          "--env", f"HOME={home}",
          "--env", f"USER={user}",
          "--env", f"CLAUDE_CONFIG_DIR={home}/.claude",
          "--env", f"TELEGRAM_STATE_DIR={home}/.claude/channels/telegram-{user}",
          container(user), f"{home}/{HELPER}", *argv],
-        capture_output=True, text=True, timeout=timeout)
+        input=stdin, capture_output=True, text=True, timeout=timeout)
 
 
 def installed(user: str) -> bool:
@@ -140,6 +142,12 @@ def main() -> int:
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--cancel", action="store_true")
     ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--code", metavar="-",
+                    help="spend a code on the sign-in that is waiting for this tenant; "
+                         "only `-` is accepted, so the code arrives on stdin and never "
+                         "appears in a command line or in the audit record. The helper's "
+                         "exit code is passed through: 0 signed in, 3 refused, 4 from an "
+                         "older page, 5 no answer in time, 6 nothing waiting.")
     ap.add_argument("--print-url", action="store_true",
                     help="start a sign-in and print ONLY the link, nothing else — "
                          "cp-api's /relogin redirect reads this on stdout")
@@ -168,6 +176,26 @@ def main() -> int:
         return act(args.user, ["cancel"])
     if args.watch:
         return act(args.user, ["watch", "--timeout", "900"], quiet=False)
+
+    if args.code is not None:
+        # The web page is the caller: the person pasted the code into the box on it,
+        # which is the one place in this chain that does not go through their chat,
+        # their poller, their session or their pane. Those are exactly the links that
+        # have broken, one at a time, since October.
+        if args.code != "-":
+            print("relogin-trigger: pass the code on stdin (--code -)", file=sys.stderr)
+            return 2
+        if not installed(args.user):
+            print(f"{args.user}: relogin is not installed", file=sys.stderr)
+            return 1
+        if not pod_running(args.user):
+            print(f"{args.user}: pod not running", file=sys.stderr)
+            return 1
+        out = run_in_pod(args.user, ["code", "-"], stdin=sys.stdin.read())
+        text = (out.stdout + out.stderr).strip()
+        for line in text.splitlines():
+            print(f"{args.user}: {line}", file=sys.stderr)
+        return out.returncode
 
     if args.print_url:
         # The caller is cp-api answering a browser that is mid-redirect, so stdout

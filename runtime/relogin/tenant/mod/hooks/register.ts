@@ -106,11 +106,18 @@ export const register: Register = (on) => {
     // credential until it is spent, and an argument is readable out of /proc.
     const run = await $.process.run([helper, 'code', '-'],
                                     { stdin: text, timeoutMs: CODE_TIMEOUT_MS })
+    // The helper has told them what happened, in their own chat, in every one of these
+    // cases. Dropping the message keeps a spent credential out of the transcript and
+    // out of the model's context; only a message that turns out not to be a code at
+    // all goes on to the session.
     if (run.exitCode === 0) return { drop: 'relogin: signed in' }
     if (run.exitCode === 3) return { drop: 'relogin: that code was refused' }
-    // Anything else and we were wrong about the message: it was not a code after all,
-    // or the flow had already gone. Let it through to the session as the person typed
-    // it, so a real question is never eaten by this hook.
+    if (run.exitCode === 4) return { drop: 'relogin: that code is from an older page' }
+    if (run.exitCode === 5) return { drop: 'relogin: the exchange has not answered yet' }
+    if (run.exitCode === 6) return { drop: 'relogin: no sign-in was waiting for it' }
+    // Anything else and we were wrong about the message: it was not a code after all.
+    // Let it through to the session as the person typed it, so a real question is
+    // never eaten by this hook.
     return next(e)
   }).catch(($, e, next) => next(e))
 

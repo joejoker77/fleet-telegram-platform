@@ -1,7 +1,23 @@
 #!/usr/bin/env python3
 """relogin-web — the stable address behind the sign-in button.
 
-    GET /relogin/<tenant>.<secret>   →  302 to a FRESH Claude sign-in link
+    GET  /relogin/<tenant>.<secret>   →  a page carrying a FRESH Claude sign-in link
+    POST /relogin/<tenant>.<secret>   →  the code from that page, spent in the pod
+
+THE CODE COMES BACK THROUGH THIS PAGE, NOT THROUGH TELEGRAM. Until 2026-12-21 the
+person was redirected at Claude, approved, and then had to carry the code back by hand
+into their chat, where it had to survive: the Telegram poller, the session being alive
+enough to submit a prompt, the mod's hook, a tmux pane of the right width, and a
+ninety-second race. Every one of those links has failed on its own at least once, and
+on 21 December all of them failed at once for one lawyer: she tapped the button five
+times, sent two codes, was told "I heard nothing back", and an administrator finished
+the sign-in by hand from the host.
+
+The person is standing in a browser at that moment. So the browser finishes the job:
+this page carries the Claude link and a box, and the box hands the code straight to the
+pod. No chat, no session, no hook, no pane. The chat route still works and is still
+worth having — it is the one that works when the person has closed this page — but it
+is no longer the only way home.
 
 WHY THIS EXISTS. The expiry ladder warns a tenant three, two and one day before their
 Claude login lapses, and the warning carries a button. A Telegram inline URL button is
@@ -46,6 +62,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME_ROOT = os.environ.get("TENANT_HOME_ROOT", "/home")
@@ -54,6 +71,9 @@ PORT = int(os.environ.get("RELOGIN_WEB_PORT", "8099"))
 
 # The in-pod helper waits up to 45s for the link to appear; leave room for podman exec.
 TRIGGER_TIMEOUT_S = 75
+# Spending a code is a round trip to Anthropic: the helper allows 90s for it, so this
+# must be comfortably longer or we would report a failure it is still working on.
+CODE_TIMEOUT_S = 150
 # One start per tenant per window. A second tap inside it is a double-tap or a prefetch.
 RATE_WINDOW_S = 30
 
@@ -64,7 +84,14 @@ PATH_RE = re.compile(r"^/relogin/([a-z][a-z0-9_-]{0,31})\.([0-9a-f]{32,128})/?$"
 # helper's output shape ever drifts, a stray line must not become an open redirect.
 URL_RE = re.compile(r"^https://[a-z0-9.-]*(anthropic|claude)\.(com|ai)/\S*$", re.I)
 
+# A pasted code is small; anything larger is not a person filling in the box.
+MAX_FORM_BYTES = 4096
+# Wrong codes happen (half a code, an old page). A machine guessing does not get many.
+MAX_TRIES = 8
+TRY_WINDOW_S = 600
+
 _last_start: dict[str, float] = {}
+_tries: dict[str, list[float]] = {}
 _lock = threading.Lock()
 
 
@@ -113,50 +140,142 @@ def mint(tenant: str) -> tuple[str | None, str]:
     return url, ""
 
 
-PAGE = (
-    "<!doctype html><meta charset=\"utf-8\">"
-    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>Sign-in</title>"
-    "<body style=\"font:16px/1.5 system-ui;margin:0;padding:2rem;max-width:34rem\">"
-    "<p>{line}</p>"
-    "<p>Send the word <b>relogin</b> to your assistant in Telegram and it will set up "
-    "a new sign-in for you.</p>"
+def spend(tenant: str, code: str) -> tuple[int, str]:
+    """Hand the code to the pod. Returns (exit code, diagnostic).
+
+    The code goes in on stdin, never as an argument: until it is spent it is a
+    credential, and an argument is readable out of /proc by anything on the host for as
+    long as the call lasts. The helper's exit codes are the contract — 0 signed in,
+    3 refused, 4 from an older page, 5 no answer in time, 6 nothing waiting.
+    """
+    try:
+        out = subprocess.run([TRIGGER, tenant, "--code", "-"], input=code,
+                             capture_output=True, text=True, timeout=CODE_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return 5, "trigger timed out"
+    except OSError as exc:
+        return 1, f"trigger not runnable: {exc}"
+    return out.returncode, (out.stderr or out.stdout).strip()[-300:]
+
+
+# One stylesheet, no scripts, no fonts, no third party. This page is opened inside
+# Telegram's own browser on a phone with one bar of signal, by someone whose assistant
+# has just gone quiet, and the only thing it owes them is to work.
+STYLE = (
+    "font:17px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;"
+    "margin:0 auto;padding:1.6rem;max-width:30rem;color:#16161a"
 )
+BUTTON = (
+    "display:block;text-align:center;text-decoration:none;background:#1f6feb;"
+    "color:#fff;padding:.85rem 1rem;border-radius:.6rem;font-weight:600;margin:1rem 0"
+)
+BOX = (
+    "width:100%;box-sizing:border-box;padding:.7rem;font:16px/1.4 ui-monospace,monospace;"
+    "border:1px solid #c9ccd4;border-radius:.6rem"
+)
+SUBMIT = (
+    "width:100%;margin-top:.8rem;padding:.85rem;border:0;border-radius:.6rem;"
+    "background:#16161a;color:#fff;font:600 17px system-ui;cursor:pointer"
+)
+
+
+def shell(title: str, body: str) -> bytes:
+    return (
+        "<!doctype html><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        f"<title>{html.escape(title)}</title>"
+        f"<body style=\"{STYLE}\">{body}"
+    ).encode("utf8")
+
+
+def sign_in_page(path: str, url: str, note: str = "") -> bytes:
+    """The one page: the link out, and the box the code comes back into."""
+    return shell("Sign in to Claude", (
+        f"{note}"
+        "<h2 style=\"margin:.2rem 0 1rem\">Renew your Claude sign-in</h2>"
+        f"<a style=\"{BUTTON}\" href=\"{html.escape(url, quote=True)}\" "
+        "target=\"_blank\" rel=\"noopener noreferrer\">1 &nbsp;Open the Claude sign-in "
+        "page</a>"
+        "<p style=\"margin:.2rem 0 1.4rem;color:#555\">Approve it with your Claude "
+        "account. It gives you a code — copy it, then come back to this page.</p>"
+        f"<form method=\"post\" action=\"{html.escape(path, quote=True)}\">"
+        "<label for=\"code\"><b>2 &nbsp;Paste the code here</b></label>"
+        f"<input style=\"{BOX}\" id=\"code\" name=\"code\" autocomplete=\"off\" "
+        "autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" "
+        "placeholder=\"the long code with a # in the middle\">"
+        f"<button style=\"{SUBMIT}\" type=\"submit\">Finish sign-in</button>"
+        "</form>"
+        "<p style=\"color:#555;margin-top:1.4rem\">Keep this page open while you "
+        "approve. If you lose it, send the code to your assistant in Telegram instead "
+        "and it will use it.</p>"
+    ))
+
+
+def plain_page(line: str, path: str | None = None, again: str = "",
+               done: bool = False) -> bytes:
+    """Anything that is not the form: one sentence, and a way on.
+
+    `done` is the end of the road in the good sense — signed in. Offering a fresh
+    sign-in there would read as though this one had not worked.
+    """
+    body = f"<p>{html.escape(line)}</p>"
+    if path:
+        body += (f"<a style=\"{BUTTON}\" href=\"{html.escape(path, quote=True)}\">"
+                 f"{html.escape(again or 'Start a new sign-in')}</a>")
+    elif not done:
+        body += ("<p>Send the word <b>relogin</b> to your assistant in Telegram and it "
+                 "will set one up for you.</p>")
+    return shell("Sign-in", body)
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "relogin-web"
     sys_version = ""
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # noqa: D102 — our own logging, not stderr noise
         pass
 
-    def _page(self, status: int, line: str) -> None:
-        body = PAGE.format(line=html.escape(line)).encode("utf8")
+    def _send(self, status: int, body: bytes) -> None:
         self.send_response(status)
         self.send_header("content-type", "text/html; charset=utf-8")
         self.send_header("content-length", str(len(body)))
         self.send_header("cache-control", "no-store")
+        self.send_header("referrer-policy", "no-referrer")
+        self.send_header("x-content-type-options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's interface
+    def _who(self) -> tuple[str, str, str] | None:
+        """(tenant, secret, path) for a caller that proved it is this tenant."""
         m = PATH_RE.match(self.path.split("?")[0])
         if not m:
-            # Deliberately the same answer as a well-formed token for a tenant that
-            # does not exist: a probe learns nothing about who is on this host.
-            self._page(404, "This sign-in link is not valid.")
-            return
+            return None
         tenant, secret = m.group(1), m.group(2)
         if not verify(tenant, secret):
             log(f"reject {tenant}")
-            self._page(404, "This sign-in link is not valid.")
+            return None
+        return tenant, secret, f"/relogin/{tenant}.{secret}"
+
+    # ---- GET: mint a flow and show the page ----------------------------------------
+
+    def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's interface
+        who = self._who()
+        if who is None:
+            # Deliberately the same answer as a well-formed token for a tenant that
+            # does not exist: a probe learns nothing about who is on this host.
+            self._send(404, plain_page("This sign-in link is not valid."))
             return
+        tenant, _secret, path = who
 
         now = time.time()
         with _lock:
             if now - _last_start.get(tenant, 0.0) < RATE_WINDOW_S:
-                self._page(429, "A sign-in was just started for you — check Telegram.")
+                # A double tap, or the browser prefetching. Showing the page again
+                # would mint a second flow and kill the one they are looking at.
+                self._send(429, plain_page(
+                    "A sign-in was just started for you — go back to the page it "
+                    "opened. If you have lost it, try again in half a minute.", path))
                 return
             _last_start[tenant] = now
 
@@ -165,15 +284,83 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 _last_start.pop(tenant, None)  # a failure must not lock them out
             log(f"fail {tenant}: {why}")
-            self._page(503, "I could not start a sign-in just now.")
+            self._send(503, plain_page(
+                "I could not start a sign-in just now. Try once more in a minute — if "
+                "it still will not, tell your administrator.", path, "Try again"))
             return
 
         log(f"ok {tenant}")
-        self.send_response(302)
-        self.send_header("location", url)
-        self.send_header("cache-control", "no-store, no-cache, must-revalidate")
-        self.send_header("content-length", "0")
-        self.end_headers()
+        self._send(200, sign_in_page(path, url))
+
+    # ---- POST: spend the code the person pasted ------------------------------------
+
+    def do_POST(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's interface
+        who = self._who()
+        if who is None:
+            self._send(404, plain_page("This sign-in link is not valid."))
+            return
+        tenant, _secret, path = who
+
+        try:
+            length = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_FORM_BYTES:
+            self._send(400, plain_page("I did not get a code from that page.", path))
+            return
+        raw = self.rfile.read(length).decode("utf8", "replace")
+        code = urllib.parse.parse_qs(raw).get("code", [""])[0].strip()
+        if not code:
+            self._send(200, plain_page(
+                "The box was empty — paste the whole code, including the part after "
+                "the #.", path, "Back to the sign-in"))
+            return
+
+        now = time.time()
+        with _lock:
+            tries = [t for t in _tries.get(tenant, []) if now - t < TRY_WINDOW_S]
+            if len(tries) >= MAX_TRIES:
+                _tries[tenant] = tries
+                log(f"throttle {tenant}")
+                self._send(429, plain_page(
+                    "That is a lot of attempts in a short time. Wait a few minutes, "
+                    "then start a fresh sign-in.", path))
+                return
+            tries.append(now)
+            _tries[tenant] = tries
+
+        rc, why = spend(tenant, code)
+        log(f"code {tenant} rc={rc}" + (f" ({why[:120]})" if rc not in (0,) and why else ""))
+
+        if rc == 0:
+            self._send(200, plain_page(
+                "Signed in. Your assistant is picking the new sign-in up now — give it "
+                "a minute, then ask it anything in Telegram.", done=True))
+        elif rc == 3:
+            self._send(200, plain_page(
+                "Claude would not accept that code. The page gives a long one with a # "
+                "in the middle and it is easy to copy only half of it — open the "
+                "sign-in page again and copy the whole thing.", path,
+                "Back to the sign-in"))
+        elif rc == 4:
+            self._send(200, plain_page(
+                "That code is from an earlier sign-in page, so it cannot finish this "
+                "one. Start a fresh sign-in and use the code the NEW page gives you.",
+                path))
+        elif rc == 5:
+            self._send(200, plain_page(
+                "I passed your code on but Claude has not answered yet. Give it a "
+                "minute and ask your assistant something in Telegram — if it replies, "
+                "it worked. If it is still silent, start a fresh sign-in.", path,
+                "Start a fresh sign-in"))
+        elif rc == 6:
+            self._send(200, plain_page(
+                "This sign-in has timed out — they are only good for about twenty "
+                "minutes. Start a fresh one; it takes a few seconds.", path))
+        else:
+            self._send(503, plain_page(
+                "Something went wrong on our side, and it is not your code. Start a "
+                "fresh sign-in, and if that fails too, tell your administrator.", path))
 
 
 def main() -> int:
