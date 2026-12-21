@@ -89,6 +89,12 @@ PANE_COLS, PANE_ROWS = 200, 60
 # state. Deliberately strict — it has to be told apart from the authorize URL sitting in
 # the modal two lines above it, which is why '/', '=', '&' and '?' are excluded.
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{16,}#[A-Za-z0-9_-]{8,}$")
+# A code the sign-in would not take, in every wording the CLI has used. It was
+# "Invalid code"; by 2.1.353 it is "Couldn't log in: That code wasn't accepted…".
+# Matching one wording is how a refusal reads as "still working on it".
+REFUSED_RE = re.compile(r"Invalid code|Could ?n.t log in|was ?n.t accepted"
+                        r"|was not accepted|expired", re.I)
+
 # Claude Code's own mark for "there is more of this than fits".
 ELLIPSIS = "\u2026"
 
@@ -262,7 +268,7 @@ def type_code(user: str, code: str) -> bool:
             return True
         if not any(m in after for m in MODAL_MARKERS):
             return True                    # modal gone: it was accepted
-        if "Invalid code" in after or "expired" in after.lower():
+        if REFUSED_RE.search(after):
             return False
     return False
 

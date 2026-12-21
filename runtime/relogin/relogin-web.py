@@ -337,11 +337,13 @@ class Handler(BaseHTTPRequestHandler):
                 "Signed in. Your assistant is picking the new sign-in up now — give it "
                 "a minute, then ask it anything in Telegram.", done=True))
         elif rc == 3:
+            # The refusal ends the sign-in itself, so there is nothing to go "back" to:
+            # the only move is a new page, and the button says so.
             self._send(200, plain_page(
-                "Claude would not accept that code. The page gives a long one with a # "
-                "in the middle and it is easy to copy only half of it — open the "
-                "sign-in page again and copy the whole thing.", path,
-                "Back to the sign-in"))
+                "That code was not accepted, and this sign-in has closed. Usually it is "
+                "half a code — they are long, with a # in the middle — or one from an "
+                "earlier page. Start a fresh sign-in and copy the whole code the new "
+                "page gives you.", path))
         elif rc == 4:
             self._send(200, plain_page(
                 "That code is from an earlier sign-in page, so it cannot finish this "

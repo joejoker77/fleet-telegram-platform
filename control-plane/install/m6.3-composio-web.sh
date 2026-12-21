@@ -81,14 +81,17 @@ server {
     # into the tenant's pod is the entire job. relogin-web checks the token against
     # the tenant's own file and drives relogin-trigger.
     # A prefix match, not an exact one, because the token is in the path. The timeout
-    # is generous on purpose: starting a sign-in in the pod and waiting for the link
-    # takes tens of seconds, and the browser is mid-redirect.
+    # is generous on purpose, and it covers two different waits: starting a sign-in in
+    # the pod and waiting for the link (tens of seconds, browser waiting), and the POST
+    # that spends the code, where the pod gives Anthropic 90s to answer. A 90s timeout
+    # here would answer that POST with a 504 while the sign-in it started was working.
     location ^~ /relogin/ {
         proxy_pass http://127.0.0.1:8099;
         proxy_set_header Host \$host;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
-        proxy_read_timeout 90s;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
     }
 
     location / { return 404; }
